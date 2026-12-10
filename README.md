@@ -170,6 +170,12 @@ Advanced pacing applies when enabled. A failed partial run retains its statistic
 and does not set the schedule's completed date. Completed Daily Set activities
 remain saved and are skipped on a later run unless forced.
 
+On the new dashboard, each run with a desktop phase checks Explore on Bing even
+when the Daily Set is already complete. It activates available offers, uses
+English or Chinese offer prompts for topic searches, and reports credit only
+when the dashboard shows the offer completed.
+`--daily-only` includes these offer searches and skips the regular search batches.
+
 Recoverable navigation errors get at most two extra attempts per search batch:
 a 5-second pause followed by a retry, then a 10-second pause and one browser
 session recreation using the same profile. Lost sessions go directly to session

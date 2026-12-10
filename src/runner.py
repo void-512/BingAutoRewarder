@@ -10,6 +10,7 @@ from .accounts import AccountMetaManager, GlobalSettingsManager
 from .auth import AuthenticationRequired, require_session
 from .config import JSON_FILE_PATH, history_path, stats_path, status_path
 from .dailytasks import DailySet
+from .dailytasks.new_dashboard import NewDashboardDailySet
 from .emulator import DriverManager, HumanBehavior
 from .search import HistoryManager, SearchEngine, llm, resolve_search_locale
 from .search.engine import SearchRestricted, webdriver_error_details
@@ -35,6 +36,7 @@ class Runner:
         self._stop_event = threading.Event()
         self._driver = None
         self._daily_set_attempted = False
+        self._explore_on_bing_attempted = False
         self._visual_search_attempted = False
         self._last_scraped_balance = None
         self._session_counts = dict.fromkeys(
@@ -182,6 +184,24 @@ class Runner:
                         f"{label} searches incomplete: {result.successful}/{count}"
                     )
             if not mobile:
+                if (
+                    not self._explore_on_bing_attempted
+                    and not self._stop_event.is_set()
+                    and self.daily_set.dashboard_variant != "legacy"
+                ):
+                    self._explore_on_bing_attempted = True
+                    handler = NewDashboardDailySet(logger=self.log)
+                    try:
+                        handler.perform_explore_on_bing(
+                            self._driver,
+                            HumanBehavior(self._driver, mobile=False),
+                            stop_event=self._stop_event,
+                        )
+                    except AuthenticationRequired:
+                        raise
+                    except Exception as error:
+                        if not self._stop_event.is_set():
+                            self.log(f"[WARNING] Explore on Bing pass failed: {error}")
                 force = self.global_settings.get_force_tasks()
                 if not self._daily_set_attempted and (
                     self.daily_set.should_perform_daily_set()

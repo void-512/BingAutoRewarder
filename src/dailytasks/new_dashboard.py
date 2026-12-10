@@ -15,11 +15,14 @@ returns whether it's reasonable to mark today as done.
 """
 
 import random
+import re
 import time
 
 from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
+
+from ..search.engine import SearchEngine, SearchRestricted
 
 DASHBOARD_URL = "https://rewards.bing.com/dashboard"
 EARN_URL = "https://rewards.bing.com/earn"
@@ -125,6 +128,43 @@ try {
   }
   return out;
 } catch (e) { return []; }
+"""
+
+# Explore offers have a separate activation state and a topic in the prompt.
+# Keep completed and locked offers in the snapshot so we can check for changes.
+_EXPLORE_OFFERS_JS = r"""
+const section = document.getElementById('exploreonbing');
+if (!section) return [];
+const normalize = value => (value || '').replace(/\s+/g, ' ').trim();
+const text = el => normalize(el?.innerText);
+const controls = 'a, button, [role="link"], [role="button"]';
+const disabled = ':disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"])';
+const topic = /^(search (?:on|using|with) bing\b|(?:在|使用)必[应應](?:上)?(?:搜索|搜尋))/i;
+const offers = [];
+for (const card of section.querySelectorAll(controls)) {
+  const outer = card.parentElement.closest(controls);
+  if ((outer && section.contains(outer)) || !card.getClientRects().length) continue;
+  const title = text(card.querySelector('h3, [class*="text-globalBody2Strong"]'))
+             || text(card.querySelector('p'));
+  if (!title) continue;
+
+  const lines = Array.from(card.querySelectorAll('p, span'), text)
+                     .concat((card.innerText || '').split('\n').map(normalize));
+  const points = text(card).match(/\+\s*(\d+)/);
+  const completed = card.querySelector('[class*="statusSuccess"]')
+                 || lines.some(line => /^(completed|已完成|已获得|已獲得)$/i.test(line));
+  const activated = lines.some(line => /^(activated|已激活|已啟用|已啟動)$/i.test(line));
+  const locked = card.closest(disabled)
+              || lines.some(line => /^(locked$|unlocks?\b|available on\b|已锁定|已鎖定|明天解锁|明天解鎖)/i.test(line));
+  if (!points && !completed && !activated) continue;
+
+  // The link's query can be the card title. Use the actual topic prompt.
+  const prompt = lines.find(line => topic.test(line)) || '';
+  offers.push({title, prompt, points: points ? Number(points[1]) : 0,
+               state: completed ? 'completed' : activated ? 'activated' : locked ? 'locked' : 'available',
+               element: card});
+}
+return offers;
 """
 
 # Discover /earn "quest" punchcards. Each is an <a> linking to its own
@@ -747,9 +787,8 @@ class NewDashboardDailySet:
     def perform(self, driver, human, stop_event=None):
         """
         Run the new-dashboard point-earning tasks: the Daily Set (/dashboard),
-        claiming pending points, then the "earn-page" activities and the quests
-        (/earn). Returns the Daily Set outcome (used to mark today done); the
-        claim/earn/quest passes are best-effort.
+        claiming pending points, and the More Activities and quest passes on
+        /earn. Returns the Daily Set outcome for today's status.
         """
         daily_ok = self._run_daily_set(driver, human, stop_event=stop_event)
         self.visual_search_url = self._find_visual_search_url(driver)
@@ -970,6 +1009,106 @@ class NewDashboardDailySet:
             if stop_event is not None and stop_event.is_set():
                 return
             self._log(f"[WARNING] Could not click the claim button: {e}")
+
+    def _read_explore_offers(self, driver):
+        driver.get(EARN_URL)
+        if not self._wait_for(driver, "#exploreonbing", timeout=8):
+            return {}
+        self._expand_section(driver, "exploreonbing")
+        try:
+            offers = WebDriverWait(driver, 5).until(
+                lambda d: d.execute_script(_EXPLORE_OFFERS_JS)
+            )
+        except TimeoutException:
+            return {}
+        return {offer["title"]: offer for offer in offers}
+
+    @staticmethod
+    def _explore_query(prompt):
+        prefix = re.match(
+            r"^(?:search (?:on|using|with) bing (?:for|to)\s+"
+            r"|(?:在|使用)必[应應](?:上)?(?:搜索|搜尋)[，,:：\s]*(?:以找到)?)",
+            prompt,
+            re.IGNORECASE,
+        )
+        if prefix is None:
+            return ""
+        query = prompt[prefix.end() :].strip(" .。!！?？")
+        return query if 0 < len(query) <= 160 else ""
+
+    def perform_explore_on_bing(self, driver, human, stop_event=None):
+        """Activate available offers, search their topics, and check for credit."""
+        self._log("Explore on Bing: checking offers.")
+        offers = self._read_explore_offers(driver)
+        if not offers:
+            self._log("Explore on Bing: no offers found.")
+            return
+
+        remaining = set(offers)
+        search = SearchEngine(logger=self.logger)
+        credited = 0
+        while remaining and not (stop_event is not None and stop_event.is_set()):
+            # Use the window for an existing activation before opening another.
+            offer = min(
+                (
+                    card
+                    for title, card in offers.items()
+                    if title in remaining
+                    and card["state"] in ("activated", "available")
+                ),
+                key=lambda card: card["state"] != "activated",
+                default=None,
+            )
+            if offer is None:
+                break
+            title = offer["title"]
+            remaining.remove(title)
+            query = self._explore_query(offer["prompt"])
+            if not query:
+                self._log(
+                    f"Explore on Bing: could not read a search topic for '{title}'."
+                )
+                continue
+
+            state = offer["state"]
+            if state == "available":
+                self._log(f"Explore on Bing: activating '{title}'.")
+                self._click_anchor(
+                    driver,
+                    human,
+                    offer["element"],
+                    driver.current_window_handle,
+                    stop_event,
+                    return_url=EARN_URL,
+                    section_id="exploreonbing",
+                )
+                if stop_event is not None and stop_event.is_set():
+                    break
+                offers = self._read_explore_offers(driver)
+                state = offers.get(title, {}).get("state")
+                if state not in ("activated", "completed"):
+                    self._log(f"Explore on Bing: activation unconfirmed for '{title}'.")
+                    continue
+
+            if state == "activated":
+                self._log(f"Explore on Bing: searching for '{title}'.")
+                result = search.perform_searches(driver, [query], stop_event=stop_event)
+                if result.restriction:
+                    raise SearchRestricted(result.restriction)
+                if not result.successful or (
+                    stop_event is not None and stop_event.is_set()
+                ):
+                    break
+                offers = self._read_explore_offers(driver)
+                state = offers.get(title, {}).get("state")
+
+            if state == "completed":
+                credited += offer["points"]
+                self._log(f"Explore on Bing: '{title}' complete.")
+            else:
+                self._log(f"Explore on Bing: credit unconfirmed for '{title}'.")
+
+        self._log(f"Explore on Bing: {credited} points verified this run.")
 
     def _run_more_activities(self, driver, human, stop_event=None):
         """
