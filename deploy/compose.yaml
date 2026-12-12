@@ -39,3 +39,8 @@ services:
       options:
         max-size: "10m"
         max-file: "2"
+
+configs:
+  chromium_flags:
+    content: |
+      export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-gpu --disable-software-rasterizer --disable-background-networking --disable-component-update"
