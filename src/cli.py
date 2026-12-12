@@ -101,7 +101,7 @@ def parser():
     result.add_argument(
         "--daily-only",
         action="store_true",
-        help="Rewards activities and visual search, without regular PC/mobile search batches",
+        help="Daily Set, More Activities and visual search, without text searches",
     )
     result.add_argument(
         "--force",
