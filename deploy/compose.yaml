@@ -6,7 +6,7 @@ services:
     platform: linux/arm64
     restart: "no"
     shm_size: 1gb
-    cpu_shares: 256
+    cpu_shares: 512
     stop_grace_period: 2m
     ports:
       - "127.0.0.1:${AUTOREWARDER_WEBDRIVER_PORT:-4444}:4444"
@@ -19,7 +19,7 @@ services:
       SE_NODE_SESSION_TIMEOUT: "1800"
       SE_SESSION_REQUEST_TIMEOUT: "60"
       SE_SESSION_RETRY_INTERVAL: "2"
-      SE_JAVA_OPTS: "-Xmx512M -XX:+UseG1GC -XX:+UseStringDeduplication"
+      SE_JAVA_OPTS: "-Xmx512M -XX:-UsePerfData -XX:+UseZGC -XX:+UseLargePages -XX:+UseTransparentHugePages -XX:+UseStringDeduplication"
       SE_ENABLE_TRACING: "false"
       SE_SCREEN_WIDTH: "1920"
       SE_SCREEN_HEIGHT: "1080"
